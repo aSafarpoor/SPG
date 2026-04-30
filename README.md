@@ -133,3 +133,9 @@ GPU used during experiments:
 - The experiments were conducted using CUDA-enabled GPUs.
 - Some datasets require predefined split files stored in the `data/` directory (need to be unzipped).
 - Anchor matrices may be cached and stored as `.pkl` files for faster reuse across runs.
+
+---
+
+# License
+
+This project is licensed under the MIT License.
