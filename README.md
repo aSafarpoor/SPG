@@ -124,6 +124,10 @@ GPU used during experiments:
 
 ---
 
+# Hero
+
+The HEROpy direcroty is specifically for Hero model and include specific README. 
+---
 # Notes
 
 - The experiments were conducted using CUDA-enabled GPUs.
