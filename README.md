@@ -125,8 +125,8 @@ GPU used during experiments:
 ---
 
 # Hero
-
-The HEROpy direcroty is specifically for Hero model and include specific README. 
+- The HEROpy direcroty is specifically for Hero model and include specific README.
+ 
 ---
 # Notes
 
