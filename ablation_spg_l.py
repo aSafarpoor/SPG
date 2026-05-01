@@ -1,8 +1,5 @@
 
 import pickle
-with open("best_hypers_dict.pkl", "rb") as f:
-    best_hypers_dict = pickle.load(f)
-
 import os
 import pickle
 import numpy as np
@@ -12,7 +9,7 @@ import torch.nn.functional as F
 import matplotlib.pyplot as plt
 
 from torch_geometric.datasets import WikipediaNetwork, Planetoid, WebKB
-from torch_geometric.nn import GCNConv, ChebConv, APPNP
+from torch_geometric.nn import GCNConv, ChebConv, APPNP, GPSConv
 from torch_geometric.utils import to_scipy_sparse_matrix
 
 from scipy.sparse import diags
@@ -190,7 +187,6 @@ class H2GCNBase(nn.Module):
     def forward(self, x=None, edge_index=None):
         return self.encoder(x, edge_index)
 
-from torch_geometric.nn import GPSConv
 class GPSFeature(nn.Module):
     def __init__(self, in_channels, hidden_channels, num_layers=2, dropout=0.2):
         super().__init__()

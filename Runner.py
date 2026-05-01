@@ -6,9 +6,9 @@ import numpy as np
 import torch
 import time
 import itertools
-
+import argparse
+import traceback
 from OtherModels import get_model_registry
-import torch
 import torch_geometric.data.data as tg_data
 import torch_geometric.data.storage as tg_storage
 torch.serialization.add_safe_globals([
@@ -305,8 +305,7 @@ def run_hyperparameter_search(dataset_name, anchor_type, mc_runs=3, patience=50)
 
     return results
 
-import argparse
-import traceback
+
 
 if __name__ == "__main__":
 

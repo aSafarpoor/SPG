@@ -1,8 +1,6 @@
 
-import math
 from types import SimpleNamespace
 import numpy as np
-from scipy.special import comb
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -10,7 +8,7 @@ from torch.nn import Linear, Parameter
 from torch import FloatTensor
 from torch_geometric.nn import (
     GCNConv, GATConv, SAGEConv, APPNP,
-    ChebConv, SGConv, GINConv, GPSConv,
+    ChebConv, SGConv, GPSConv,
     JumpingKnowledge, MessagePassing
 )
 try:
@@ -23,13 +21,8 @@ try:
 except Exception:
     PyGLinkX = None
 
-try:
-    from torch_geometric.nn import DirGNNConv
-except Exception:
-    DirGNNConv = None
-    
 from torch_geometric.nn.conv.gcn_conv import gcn_norm
-from torch_geometric.utils import degree, add_self_loops, get_laplacian
+from torch_geometric.utils import degree
 
 
 def _as_data(x=None, edge_index=None, data=None):
@@ -149,39 +142,6 @@ class SGCBaseline(nn.Module):
         x, edge_index = data.x, data.edge_index
         x = self.conv(x, edge_index)
         x = F.dropout(x, p=self.dropout, training=self.training)
-        return self.classifier(x)
-
-
-class GINBaseline(nn.Module):
-    def __init__(self, in_channels, hidden_channels, out_channels, num_layers=2, dropout=0.2):
-        super().__init__()
-        self.dropout = dropout
-        self.convs = nn.ModuleList()
-        self.nns = nn.ModuleList()
-
-        self.nns.append(nn.Sequential(
-            nn.Linear(in_channels, hidden_channels),
-            nn.ReLU(),
-            nn.Linear(hidden_channels, hidden_channels)
-        ))
-        self.convs.append(GINConv(self.nns[-1]))
-
-        for _ in range(num_layers - 1):
-            self.nns.append(nn.Sequential(
-                nn.Linear(hidden_channels, hidden_channels),
-                nn.ReLU(),
-                nn.Linear(hidden_channels, hidden_channels)
-            ))
-            self.convs.append(GINConv(self.nns[-1]))
-
-        self.classifier = nn.Linear(hidden_channels, out_channels)
-
-    def forward(self, x=None, edge_index=None, data=None):
-        data = _as_data(x, edge_index, data)
-        x, edge_index = data.x, data.edge_index
-        for conv in self.convs:
-            x = F.relu(conv(x, edge_index))
-            x = F.dropout(x, p=self.dropout, training=self.training)
         return self.classifier(x)
 
 
@@ -418,89 +378,7 @@ class GCNJKNetModel(nn.Module):
         return self.classifier(h)
 
 
-def cheby(i, x):
-    if i == 0:
-        return 1
-    if i == 1:
-        return x
-    T0 = 1
-    T1 = x
-    for _ in range(2, i + 1):
-        T2 = 2 * x * T1 - T0
-        T0, T1 = T1, T2
-    return T2
 
-
-class ChebnetIIProp(MessagePassing):
-    def __init__(self, K, Init=False, **kwargs):
-        super().__init__(aggr='add', **kwargs)
-        self.K = K
-        self.temp = Parameter(torch.Tensor(self.K + 1))
-        self.Init = Init
-        self.reset_parameters()
-
-    def reset_parameters(self):
-        self.temp.data.fill_(1.0)
-        if self.Init:
-            for j in range(self.K + 1):
-                x_j = math.cos((self.K - j + 0.5) * math.pi / (self.K + 1))
-                self.temp.data[j] = x_j ** 2
-
-    def forward(self, x, edge_index, edge_weight=None):
-        coe_tmp = F.relu(self.temp)
-        coe = coe_tmp.clone()
-
-        for i in range(self.K + 1):
-            coe[i] = coe_tmp[0] * cheby(i, math.cos((self.K + 0.5) * math.pi / (self.K + 1)))
-            for j in range(1, self.K + 1):
-                x_j = math.cos((self.K - j + 0.5) * math.pi / (self.K + 1))
-                coe[i] = coe[i] + coe_tmp[j] * cheby(i, x_j)
-            coe[i] = 2 * coe[i] / (self.K + 1)
-
-        edge_index1, norm1 = get_laplacian(edge_index, edge_weight, normalization='sym', dtype=x.dtype, num_nodes=x.size(0))
-        edge_index_tilde, norm_tilde = add_self_loops(edge_index1, norm1, fill_value=-1.0, num_nodes=x.size(0))
-
-        Tx_0 = x
-        Tx_1 = self.propagate(edge_index_tilde, x=x, norm=norm_tilde, size=None)
-        out = coe[0] / 2 * Tx_0 + coe[1] * Tx_1
-
-        for i in range(2, self.K + 1):
-            Tx_2 = self.propagate(edge_index_tilde, x=Tx_1, norm=norm_tilde, size=None)
-            Tx_2 = 2 * Tx_2 - Tx_0
-            out = out + coe[i] * Tx_2
-            Tx_0, Tx_1 = Tx_1, Tx_2
-        return out
-
-    def message(self, x_j, norm):
-        return norm.view(-1, 1) * x_j
-
-
-class ChebNetIIModel(nn.Module):
-    def __init__(self, in_channels, hidden_channels, out_channels, K=10, dropout=0.2, dprate=0.0):
-        super().__init__()
-        self.prop1 = ChebnetIIProp(K)
-        self.lin1 = Linear(in_channels, hidden_channels)
-        self.lin2 = Linear(hidden_channels, hidden_channels)
-        self.classifier = Linear(hidden_channels, out_channels)
-        self.dropout = dropout
-        self.dprate = dprate
-
-    def forward(self, x=None, edge_index=None, data=None):
-        data = _as_data(x, edge_index, data)
-        x, edge_index = data.x, data.edge_index
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = F.relu(self.lin1(x))
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = self.lin2(x)
-        x = F.relu(self.prop1(x, edge_index))
-        x = F.dropout(x, p=self.dropout, training=self.training)
-
-        if self.dprate == 0.0:
-            x = self.prop1(x, edge_index)
-        else:
-            x = F.dropout(x, p=self.dprate, training=self.training)
-            x = self.prop1(x, edge_index)
-        return self.classifier(x)
 
 
 class GPRProp(MessagePassing):
@@ -569,149 +447,6 @@ class GPRGNNModel(nn.Module):
             x = F.dropout(x, p=self.dprate, training=self.training)
         x = self.prop1(x, edge_index)
         return self.classifier(x)
-
-
-class BernProp(MessagePassing):
-    def __init__(self, K=10, **kwargs):
-        super().__init__(aggr='add', **kwargs)
-        self.K = K
-        self.temp = Parameter(torch.Tensor(self.K + 1))
-        self.reset_params()
-
-    def reset_params(self):
-        self.temp.data.fill_(1)
-
-    def forward(self, x, edge_index, edge_weight=None):
-        TEMP = F.relu(self.temp)
-        edge_index1, norm1 = get_laplacian(edge_index, edge_weight, normalization='sym', dtype=x.dtype, num_nodes=x.size(0))
-        edge_index2, norm2 = add_self_loops(edge_index1, -norm1, fill_value=2., num_nodes=x.size(0))
-
-        tmp = [x]
-        for _ in range(self.K):
-            x = self.propagate(edge_index2, x=x, norm=norm2, size=None)
-            tmp.append(x)
-
-        out = (comb(self.K, 0) / (2 ** self.K)) * TEMP[0] * tmp[self.K]
-        for i in range(self.K):
-            x = tmp[self.K - i - 1]
-            x = self.propagate(edge_index1, x=x, norm=norm1, size=None)
-            for _ in range(i):
-                x = self.propagate(edge_index1, x=x, norm=norm1, size=None)
-            out = out + (comb(self.K, i + 1) / (2 ** self.K)) * TEMP[i + 1] * x
-        return out
-
-    def message(self, x_j, norm):
-        return norm.view(-1, 1) * x_j
-
-
-class BernNetModel(nn.Module):
-    def __init__(self, in_channels, hidden_channels, out_channels, dropout=0.6, K=10):
-        super().__init__()
-        self.lin1 = Linear(in_channels, hidden_channels)
-        self.lin2 = Linear(hidden_channels, hidden_channels)
-        self.prop1 = BernProp(K)
-        self.classifier = Linear(hidden_channels, out_channels)
-        self.dropout = dropout
-
-    def forward(self, x=None, edge_index=None, data=None):
-        data = _as_data(x, edge_index, data)
-        x, edge_index = data.x, data.edge_index
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = F.relu(self.lin1(x))
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = self.lin2(x)
-        x = self.prop1(x, edge_index)
-        return self.classifier(x)
-
-
-
-def get_init(Init, alpha, K):
-    assert Init in ["SGC", "PPR", "NPPR", "Random", "WS"]
-    if Init == "SGC":
-        TEMP = np.zeros(K + 1)
-        TEMP[int(alpha)] = 1.0
-    elif Init == "PPR":
-        TEMP = alpha * (1 - alpha) ** np.arange(K + 1)
-        TEMP[-1] = (1 - alpha) ** K
-    elif Init == "NPPR":
-        TEMP = (alpha) ** np.arange(K + 1)
-        TEMP = TEMP / np.sum(np.abs(TEMP))
-    elif Init == "Random":
-        bound = np.sqrt(3 / (K + 1))
-        TEMP = np.random.uniform(-bound, bound, K + 1)
-        TEMP = TEMP / np.sum(np.abs(TEMP))
-    else:
-        raise ValueError("WS requires explicit Gamma.")
-    return TEMP
-
-
-class PieceWisePoly(nn.Module):
-    def __init__(self, K: int, alphas, Init: str, data, gpr: GPRGNNModel, dropout=0.2):
-        super().__init__()
-        self.K = K
-        self.Init = Init
-        self.dropout = dropout
-        self.gpr = gpr
-        self.polynomials = torch.nn.ParameterList()
-        for _ in range(len(data.bucketed_eig_vals)):
-            self.polynomials.append(Parameter(torch.tensor(get_init(Init, alphas, K), dtype=torch.float32)))
-
-    def forward(self, data):
-        bucketed_poly = self.polynomials[0][1] * data.bucketed_eig_vals[0]
-        for k in range(1, self.K):
-            bucketed_poly += self.polynomials[0][k + 1] * torch.pow(data.bucketed_eig_vals[0], k + 1)
-        bucketed_poly += self.polynomials[0][0]
-        adapted_eigs = bucketed_poly
-
-        for poly in range(1, len(self.polynomials)):
-            bucketed_poly = self.polynomials[poly][1] * data.bucketed_eig_vals[poly]
-            for k in range(1, self.K):
-                bucketed_poly += self.polynomials[poly][k + 1] * torch.pow(data.bucketed_eig_vals[poly], k + 1)
-            bucketed_poly += self.polynomials[poly][0]
-            adapted_eigs = torch.cat((adapted_eigs, bucketed_poly), 0)
-
-        diag_eigs = torch.diag(torch.squeeze(adapted_eigs))
-        constructed_A = torch.mm(torch.mm(data.U_LH, diag_eigs), data.U_LH.T)
-
-        x = F.dropout(data.x, p=self.dropout, training=self.training)
-        x = F.relu(self.gpr.lin1(x))
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = self.gpr.lin2(x)
-        x = torch.mm(constructed_A, x)
-        return x
-
-
-class PPGNNModel(nn.Module):
-    def __init__(self, in_channels, hidden_channels, out_channels, data, alphas=None, K=10, alpha=0.1, beta=0.2, dprate=0.5, Init='Random', Gamma=None, dropout=0.5):
-        super().__init__()
-        self.beta = beta
-        self.gprnn_model = GPRGNNModel(
-            in_channels, hidden_channels, out_channels,
-            K, alpha, dprate, Init, Gamma, dropout
-        )
-        
-        self.piecewise_model = PieceWisePoly(
-            K, alphas, Init, data, self.gprnn_model, dropout
-        )
-        
-        self.classifier = nn.Linear(hidden_channels, out_channels)
-
-    def forward(self, x=None, edge_index=None, data=None):
-        data = _as_data(x, edge_index, data)
-    
-        if self.beta == 0:
-            return self.gprnn_model(data=data)
-    
-        if self.beta == 1:
-            h = self.piecewise_model(data)
-            return self.classifier(h)
-    
-        h_pw = self.piecewise_model(data)          # [N, hidden]
-        out_pw = self.classifier(h_pw)             # [N, classes]
-    
-        out_gpr = self.gprnn_model(data=data)      # [N, classes]
-    
-        return self.beta * out_pw + (1 - self.beta) * out_gpr
 
 
 
@@ -812,59 +547,6 @@ class LINKXModel(nn.Module):
         h_a = self.edge_lin(adj) + self.node_emb(node_ids)
         h = torch.cat([h_x, h_a], dim=-1)
         return self.fuse(F.dropout(h, p=self.dropout, training=self.training))
-
-class DirGNNModel(nn.Module):
-    def __init__(self, input_dim, hidden_dim, output_dim, num_layers, dropout=0.5):
-        super().__init__()
-        self.dropout = dropout
-        self.input_proj = nn.Linear(input_dim, hidden_dim)
-        self.convs = nn.ModuleList()
-
-        for _ in range(num_layers):
-            base_conv = GCNConv(hidden_dim, hidden_dim)
-            self.convs.append(DirGNNConv(base_conv))
-
-        self.output_proj = nn.Linear(hidden_dim, output_dim)
-
-    def forward(self, x=None, edge_index=None, data=None):
-        data = _as_data(x, edge_index, data)
-        x, edge_index = data.x, data.edge_index   # ? THIS LINE IS CRITICAL
-    
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = F.relu(self.input_proj(x))
-    
-        for conv in self.convs:
-            x = F.dropout(x, p=self.dropout, training=self.training)
-            x = F.relu(conv(x, edge_index))
-    
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = self.output_proj(x)
-        return x
-        
-class ACMGCNModel(nn.Module):
-    def __init__(self, in_channels, hidden_channels, out_channels, num_layers=2, dropout=0.2):
-        super().__init__()
-        self.dropout = dropout
-        self.input_lin = Linear(in_channels, hidden_channels)
-        self.low_convs = nn.ModuleList([GCNConv(hidden_channels, hidden_channels) for _ in range(num_layers)])
-        self.high_lins = nn.ModuleList([Linear(hidden_channels, hidden_channels) for _ in range(num_layers)])
-        self.id_lins = nn.ModuleList([Linear(hidden_channels, hidden_channels) for _ in range(num_layers)])
-        self.branch_weight = nn.Parameter(torch.tensor([1.0, 1.0, 1.0], dtype=torch.float32))
-        self.output_lin = Linear(hidden_channels, out_channels)
-
-    def forward(self, x=None, edge_index=None, data=None):
-        data = _as_data(x, edge_index, data)
-        x, edge_index = data.x, data.edge_index
-        x = F.relu(self.input_lin(x))
-        for low_conv, high_lin, id_lin in zip(self.low_convs, self.high_lins, self.id_lins):
-            low = low_conv(x, edge_index)
-            high = x - low
-            ident = x
-            w = torch.softmax(self.branch_weight, dim=0)
-            x = w[0] * low + w[1] * high_lin(high) + w[2] * id_lin(ident)
-            x = F.relu(x)
-            x = F.dropout(x, p=self.dropout, training=self.training)
-        return self.output_lin(x)
 
 
 class TFEModel(nn.Module):
@@ -980,21 +662,14 @@ def get_model_registry():
         "APPNP": APPNPBaseline,
         "ChebNet": ChebNetBaseline,
         "SGC": SGCBaseline,
-        "GIN": GINBaseline,
         "H2GCN": H2GCNModel,
         "FAGCN": FAGCNModel,
         "GCNJKNet": GCNJKNetModel,
-        "ChebNetII": ChebNetIIModel,
         "GPRGNN": GPRGNNModel,
-        "BernNet": BernNetModel,
         "GCNII": GCNIIModel,
         "LINKX": LINKXModel,
-        "DirGNN": DirGNNModel,
-        "ACMGCN": ACMGCNModel,
-        "ACMGNN": ACMGCNModel,
         "TFE": TFEModel,
         "NAGphormer": NAGphormerModel,
         "G2G": G2GModel,
         "GPS": GPSBaseline,
-        "PPGNN": PPGNNModel,
     }

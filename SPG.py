@@ -3,7 +3,6 @@
 import os
 import time
 import pickle
-import itertools
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,25 +18,18 @@ from torch_geometric.nn import (
     ChebConv,
     GATConv,
     GCNConv,
-    GINConv,
-    GPSConv,
     JumpingKnowledge,
     SAGEConv,
     SGConv,
 )
-from torch_geometric.utils import to_dense_adj, to_scipy_sparse_matrix, to_undirected
+from torch_geometric.utils import to_dense_adj, to_scipy_sparse_matrix
 
-from OtherModels import GPSFeature, get_model_registry
+from OtherModels import GPSFeature
 
 try:
     from torch_geometric.nn import GCN2Conv
 except Exception:
     GCN2Conv = None
-
-try:
-    from torch_geometric.nn import DirGNNConv
-except Exception:
-    DirGNNConv = None
 
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -59,16 +51,11 @@ from OtherModels import *
 
 def compute_high_freq_anchors_static(edge_index, num_nodes, k):
     k = min(k, num_nodes - 1)
-    if False: #num_nodes <= 5000:
-        A = to_dense_adj(edge_index, max_num_nodes=num_nodes)[0].cpu().numpy()
-        deg = np.sum(A, axis=1)
-        L = sp.csr_matrix(np.diag(deg) - A)
-
-    else:
-        A = to_scipy_sparse_matrix(edge_index, num_nodes=num_nodes)
-        deg = np.array(A.sum(axis=1)).flatten()
-        L = sp.diags(deg) - A
-        L = L.tocsr()
+   
+    A = to_scipy_sparse_matrix(edge_index, num_nodes=num_nodes)
+    deg = np.array(A.sum(axis=1)).flatten()
+    L = sp.diags(deg) - A
+    L = L.tocsr()
     U, _, _ = randomized_svd(L, n_components=k, n_iter=100, random_state=42)
 
     return torch.from_numpy(U.copy()).float()
@@ -98,20 +85,6 @@ class more_anchors:
           U, _, _ = randomized_svd(L_shifted, n_components=k, n_iter=100, random_state=42)
           return torch.from_numpy(U.copy()).float()
 
-def compute_k_from_energy(L, energy_threshold=0.8):
-    n = L.shape[0]
-    max_k = min(1000, n - 1)  
-    _, S, _ = randomized_svd(L, n_components=max_k, random_state=42)
-    energy = S ** 2
-    L2 = L @ L
-    total_energy = L2.diagonal().sum()
-    cumulative = np.cumsum(energy) / total_energy
-    if cumulative[-1] >= energy_threshold:
-        k = np.searchsorted(cumulative, energy_threshold) + 1
-    else:
-        k = max_k
-    k = min(max(16, k),max_k)
-    return k, energy
 
 def load_or_compute_anchors(dataset_name, anchor_type, edge_index, num_nodes, k):
     file = f"anchors_{dataset_name}_{anchor_type}.pkl"
@@ -304,35 +277,6 @@ class SGCFeature(nn.Module):
         x = F.dropout(x, p=self.dropout, training=self.training)
         return x
 
-class GINFeature(nn.Module):
-    def __init__(self, in_channels, hidden_channels, num_layers=2, dropout=0.2):
-        super().__init__()
-        self.dropout = dropout
-        self.convs = nn.ModuleList()
-        self.nns = nn.ModuleList()
-
-        self.nns.append(nn.Sequential(
-            nn.Linear(in_channels, hidden_channels),
-            nn.ReLU(),
-            nn.Linear(hidden_channels, hidden_channels)
-        ))
-        self.convs.append(GINConv(self.nns[-1]))
-
-        for _ in range(num_layers-1):
-            self.nns.append(nn.Sequential(
-                nn.Linear(hidden_channels, hidden_channels),
-                nn.ReLU(),
-                nn.Linear(hidden_channels, hidden_channels)
-            ))
-            self.convs.append(GINConv(self.nns[-1]))
-    def forward(self, x, edge_index):
-        for conv in self.convs:
-            x = F.relu(conv(x, edge_index))
-            x = F.dropout(x, p=self.dropout, training=self.training)
-        return x
-
-
-
 # ======================================================
 # HERO Feature Wrappers for Advanced Models
 # ======================================================
@@ -372,22 +316,6 @@ class GCNJKNetFeature(nn.Module):
         return self.jk([x1, x2])
 
 
-class ChebNetIIFeature(nn.Module):
-    def __init__(self, in_channels, hidden_channels, dropout=0.2):
-        super().__init__()
-        self.lin1 = nn.Linear(in_channels, hidden_channels)
-        self.lin2 = nn.Linear(hidden_channels, hidden_channels)
-        self.prop = ChebnetIIProp(K=10)
-        self.dropout = dropout
-
-    def forward(self, x, edge_index):
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = F.relu(self.lin1(x))
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = self.lin2(x)
-        x = F.relu(self.prop(x, edge_index))
-        return x
-
 
 class GPRGNNFeature(nn.Module):
     def __init__(self, in_channels, hidden_channels, dropout=0.2):
@@ -404,21 +332,6 @@ class GPRGNNFeature(nn.Module):
         x = self.lin2(x)
         return self.prop(x, edge_index)
 
-
-class BernNetFeature(nn.Module):
-    def __init__(self, in_channels, hidden_channels, dropout=0.5):
-        super().__init__()
-        self.lin1 = nn.Linear(in_channels, hidden_channels)
-        self.lin2 = nn.Linear(hidden_channels, hidden_channels)
-        self.prop = BernProp(K=10)
-        self.dropout = dropout
-
-    def forward(self, x, edge_index):
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = F.relu(self.lin1(x))
-        x = F.dropout(x, p=self.dropout, training=self.training)
-        x = self.lin2(x)
-        return self.prop(x, edge_index)
 
 
 class GCNIIFeature(nn.Module):
@@ -448,34 +361,6 @@ class LINKXFeature(nn.Module):
     def forward(self, x, edge_index):
         return self.model(x, edge_index)
 
-
-class DirGNNFeature(nn.Module):
-    def __init__(self, in_channels, hidden_channels, num_layers=2, dropout=0.5):
-        super().__init__()
-        self.input_proj = nn.Linear(in_channels, hidden_channels)
-        self.convs = nn.ModuleList([
-            DirGNNConv(GCNConv(hidden_channels, hidden_channels))
-            for _ in range(num_layers)
-        ])
-        self.dropout = dropout
-
-    def forward(self, x, edge_index):
-        x = F.relu(self.input_proj(x))
-        for conv in self.convs:
-            x = F.relu(conv(x, edge_index))
-            x = F.dropout(x, p=self.dropout, training=self.training)
-        return x
-
-
-class ACMGCNFeature(nn.Module):
-    def __init__(self, in_channels, hidden_channels, num_layers=2, dropout=0.2):
-        super().__init__()
-        self.model = ACMGCNModel(in_channels, hidden_channels, hidden_channels, num_layers, dropout)
-
-    def forward(self, x, edge_index):
-        return self.model(x, edge_index)
-
-
 class TFEFeature(nn.Module):
     def __init__(self, in_channels, hidden_channels):
         super().__init__()
@@ -502,20 +387,6 @@ class G2GFeature(nn.Module):
     def forward(self, x, edge_index):
         return self.model(x, edge_index)
 
-
-class PPGNNFeature(nn.Module):
-    def __init__(self, in_channels, hidden_channels, data):
-        super().__init__()
-        self.model = PPGNNModel(in_channels, hidden_channels, hidden_channels, data)
-
-    def forward(self, x, edge_index):
-        data = SimpleNamespace(x=x, edge_index=edge_index)
-        return self.model(data=data)
-
-
-
-
-####################################################################################
 
 
 class HEROGCN(HERO):
@@ -560,12 +431,6 @@ class HEROSGC(HERO):
         self.gate.bias.data.fill_(-4.0)
 
 
-class HEROGIN(HERO):
-    def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.2):
-        base = GINFeature(in_channels, hidden_channels, num_layers, dropout)
-        super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout)
-        self.gate.bias.data.fill_(4.0)
-
 
 class HEROH2GCN(HERO):
     def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.5):
@@ -590,23 +455,10 @@ class HEROGCNJKNet(HERO):
         self.gate.bias.data.fill_(4.0)
 
 
-class HEROChebNetII(HERO):
-    def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.2):
-        base = ChebNetIIFeature(in_channels, hidden_channels, dropout=dropout)
-        super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout=dropout)
-        self.gate.bias.data.fill_(4.0)
-
 
 class HEROGPRGNN(HERO):
     def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.2):
         base = GPRGNNFeature(in_channels, hidden_channels, dropout=dropout)
-        super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout=dropout)
-        self.gate.bias.data.fill_(4.0)
-
-
-class HEROBernNet(HERO):
-    def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.5):
-        base = BernNetFeature(in_channels, hidden_channels, dropout=dropout)
         super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout=dropout)
         self.gate.bias.data.fill_(4.0)
 
@@ -626,19 +478,6 @@ class HEROLINKX(HERO):
         super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout=dropout)
         self.gate.bias.data.fill_(4.0)
 
-
-class HERODirGNN(HERO):
-    def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.5):
-        base = DirGNNFeature(in_channels, hidden_channels, num_layers=num_layers, dropout=dropout)
-        super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout=dropout)
-        self.gate.bias.data.fill_(4.0)
-
-
-class HEROACMGCN(HERO):
-    def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.2):
-        base = ACMGCNFeature(in_channels, hidden_channels, num_layers=num_layers, dropout=dropout)
-        super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout=dropout)
-        self.gate.bias.data.fill_(4.0)
 
 
 class HEROTFE(HERO):
@@ -667,16 +506,7 @@ class HEROGPS(HERO):
         base = GPSFeature(in_channels, hidden_channels, num_layers, dropout)
         super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout)
         self.gate.bias.data.fill_(4.0)
-        
-class HEROPPGNN(HERO):
-    def __init__(self, in_channels, hidden_channels, out_channels, anchors, num_layers=2, dropout=0.5, data=None):
-        if data is None:
-            raise ValueError("HEROPPGNN requires data")
-        base = PPGNNFeature(in_channels, hidden_channels, data)
-        super().__init__(base, in_channels, hidden_channels, out_channels, anchors, dropout=dropout)
-        self.gate.bias.data.fill_(4.0)
-
-
+    
 
 
 
@@ -697,9 +527,6 @@ def make_baseline_model(model_name, BaselineClass, data, dataset, h, layers, dro
     if model_name == "LINKX":
         return BaselineClass(in_channels, h, out_channels, data.num_nodes, num_layers=layers, dropout=dropout)
 
-    if model_name == "PPGNN":
-        return BaselineClass(in_channels, h, out_channels, data, dropout=dropout)
-
     if model_name == "GCNJKNet":
         return BaselineClass(in_channels, h, out_channels, dropout)
 
@@ -712,8 +539,6 @@ def make_baseline_model(model_name, BaselineClass, data, dataset, h, layers, dro
     if model_name == "GPRGNN":
         return BaselineClass(in_channels, h, out_channels, K=10, dropout=dropout)
 
-    if model_name == "BernNet":
-        return BaselineClass(in_channels, h, out_channels, dropout=dropout, K=10)
 
     if model_name == "NAGphormer":
         return BaselineClass(in_channels, h, out_channels, num_layers=layers, dropout=dropout)
@@ -730,8 +555,5 @@ def make_hero_model(model_name, HEROClass, data, dataset, h, anchor_tensor, laye
 
     if model_name == "LINKX":
         return HEROClass(in_channels, h, out_channels, anchor_tensor, layers, dropout, num_nodes=data.num_nodes)
-
-    if model_name == "PPGNN":
-        return HEROClass(in_channels, h, out_channels, anchor_tensor, layers, dropout, data=data)
 
     return HEROClass(in_channels, h, out_channels, anchor_tensor, layers, dropout)

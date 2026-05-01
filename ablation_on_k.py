@@ -1,5 +1,4 @@
 import os
-import time
 import numpy as np
 import torch
 import torch.nn as nn
@@ -10,6 +9,8 @@ import matplotlib.pyplot as plt
 from scipy.sparse import diags
 from sklearn.utils.extmath import randomized_svd
 from torch_geometric.utils import to_scipy_sparse_matrix
+from torch_geometric.datasets import WikipediaNetwork, Planetoid
+
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 print("Using device:", device)
@@ -51,21 +52,7 @@ def get_hyper(modelname,datasetname):
 
 get_hyper("GPS+","chameleon")
 
-"""## Chamellon and Cora"""
-
-import os
-import numpy as np
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import matplotlib.pyplot as plt
-
-from torch_geometric.datasets import WikipediaNetwork, Planetoid
-from torch_geometric.nn import GCNConv, ChebConv, APPNP
-from torch_geometric.utils import to_scipy_sparse_matrix
-
-from scipy.sparse import diags
-from sklearn.utils.extmath import randomized_svd
+"""## Chamellon and Cora ##"""
 
 epochs = 500
 patience = 50
